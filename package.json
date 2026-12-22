@@ -1,0 +1,22 @@
+{
+  "name": "pig-memory",
+  "version": "0.1.0",
+  "description": "Unified VCC + Observational Memory extension for PiG: zero-LLM context pruning, #N indexing, touched files & command ledger, cross-linked semantic observations/reflections, unified compaction, and single-door memory_recall tool.",
+  "type": "module",
+  "license": "MIT",
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ],
+    "skills": [
+      "./skills/memory"
+    ]
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.ts"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}
