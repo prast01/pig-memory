@@ -4,7 +4,7 @@ import { renderHybridCompactionSummary } from "../src/compaction.ts";
 import { DEFAULT_CONFIG } from "../src/config.ts";
 import pigMemoryExtension from "../src/index.ts";
 import { foldMemoryLedger, tokensSinceLastCompaction } from "../src/observation/ledger.ts";
-import { extractJsonObject, runObserverPass, runReflectorPass } from "../src/observation/worker.ts";
+import { extractJsonObject, resolveWorkerModel, runObserverPass, runReflectorPass } from "../src/observation/worker.ts";
 import { executeMemoryRecall } from "../src/recall-tool.ts";
 import { ENTRY_TYPE_OBS, ENTRY_TYPE_REF, type SessionEntryLike } from "../src/types.ts";
 import { buildSessionIndex, searchIndex } from "../src/vcc/indexer.ts";
@@ -144,6 +144,52 @@ test("Layer 1: live soft-pruning trims stale oversized tool outputs while preser
   assert.match(pruned[1].content[0].text, /pig-memory pruned read output/);
   // Recent toolResult at index 4 is untouched
   assert.equal(pruned[4].content[0].text.length, 6007);
+
+  // Zero-allocation fast path: returns same array reference when nothing needs pruning
+  const smallMsgs = [
+    { role: "user", content: "hi" },
+    { role: "toolResult", toolName: "read", content: [{ type: "text", text: "short" }] },
+    { role: "user", content: "next" },
+    { role: "user", content: "last" },
+  ];
+  const unchanged = softPruneContextMessages(smallMsgs, {
+    enabled: true,
+    keepRecentTurns: 2,
+    minChars: 4000,
+  });
+  assert.equal(unchanged.messages, smallMsgs);
+  assert.equal(unchanged.stats.prunedCount, 0);
+});
+
+test("Worker model follows active session model dynamically when config.model is unset", async () => {
+  const sessionModel = { provider: "antigravity", id: "gemini-neon-medium" };
+  let capturedOptions: any = null;
+  const mockCtx = {
+    model: sessionModel,
+    modelRegistry: {
+      streamSimple: async function* (_m: any, _ctx: any, opts: any) {
+        capturedOptions = opts;
+        yield { type: "text_delta", delta: "{\"observations\":[]}" };
+      },
+    },
+  };
+
+  const resolved = await resolveWorkerModel({ ...DEFAULT_CONFIG, model: undefined }, mockCtx);
+  assert.ok(resolved);
+  assert.equal(resolved.model, sessionModel);
+
+  const branch = makeSampleBranch();
+  const index = buildSessionIndex(branch);
+  const res = await runObserverPass({
+    entries: [index.byNum.get(5)!],
+    existingObservations: [],
+    config: { ...DEFAULT_CONFIG, model: undefined },
+    ctx: mockCtx,
+  });
+  assert.ok(res);
+  assert.equal(res.observations.length, 0);
+  assert.equal(res.coveredThrough.num, 5);
+  assert.equal(capturedOptions?.reasoning, "low");
 });
 
 test("Layer 2: folds ledger, retires superseded observations, and parses JSON worker responses", async () => {

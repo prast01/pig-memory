@@ -30,11 +30,7 @@ Optional config in `~/.pig/agent/settings.json` under `"pig-memory"` (automatica
     "softPruneEnabled": true,
     "softPruneKeepRecentTurns": 3,
     "softPruneMinChars": 4000,
-    "model": {
-      "provider": "getvibe",
-      "id": "deepseek-v4.1-flash-1017",
-      "thinking": "medium"
-    },
+    "model": "session",
     "observeAfterTokens": 16000,
     "reflectAfterTokens": 32000,
     "compactAfterTokensMode": "ratio",

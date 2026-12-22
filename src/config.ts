@@ -103,8 +103,9 @@ export function loadConfig(cwd?: string): PigMemoryConfig {
   };
 
   let model: PigMemoryConfig["model"] = undefined;
-  if (merged.model && typeof merged.model === "object") {
-    const m = merged.model as Record<string, unknown>;
+  const rawModel = merged.model;
+  if (rawModel && typeof rawModel === "object") {
+    const m = rawModel as Record<string, unknown>;
     if (typeof m.provider === "string" && typeof m.id === "string") {
       model = {
         provider: m.provider,
@@ -112,6 +113,8 @@ export function loadConfig(cwd?: string): PigMemoryConfig {
         thinking: typeof m.thinking === "string" ? m.thinking : undefined,
       };
     }
+  } else if (rawModel === "session" || rawModel === null) {
+    model = undefined;
   }
 
   return {

@@ -14,8 +14,10 @@ import {
 import {
   ENTRY_TYPE_OBS,
   ENTRY_TYPE_REF,
+  type LedgerState,
   type PigMemoryConfig,
   type SessionEntryLike,
+  type SessionIndex,
 } from "./types.ts";
 import { buildSessionIndex } from "./vcc/indexer.ts";
 import { softPruneContextMessages } from "./vcc/prune.ts";
@@ -26,6 +28,9 @@ class PigMemoryRuntime {
   compactInFlight = false;
   compactHookInFlight = false;
   lastPruneStats = { prunedCount: 0, savedChars: 0 };
+  cacheHits = 0;
+  private cachedBranchKey = "";
+  private cachedState: { index: SessionIndex; ledger: LedgerState } | null = null;
 
   getConfig(cwd?: string): PigMemoryConfig {
     if (!this.config) {
@@ -36,7 +41,32 @@ class PigMemoryRuntime {
 
   reloadConfig(cwd?: string): PigMemoryConfig {
     this.config = loadConfig(cwd);
+    this.cachedBranchKey = "";
+    this.cachedState = null;
     return this.config;
+  }
+
+  /**
+   * O(1) memoized snapshot of (SessionIndex, LedgerState) for the active branch.
+   * Prevents redundant full-branch scans across back-to-back turn_end / agent_settled / recall calls.
+   */
+  getBranchSnapshot(branch: SessionEntryLike[], config: PigMemoryConfig): { index: SessionIndex; ledger: LedgerState } {
+    const len = branch.length;
+    const firstId = len > 0 ? (branch[0]?.id ?? "") : "";
+    const lastId = len > 0 ? (branch[len - 1]?.id ?? "") : "";
+    const key = `${len}:${firstId}:${lastId}`;
+    if (this.cachedState && this.cachedBranchKey === key) {
+      this.cacheHits += 1;
+      return this.cachedState;
+    }
+    const index = buildSessionIndex(branch, {
+      trackCommands: config.trackCommands,
+      skipCustomTypes: config.skipCustomTypes,
+    });
+    const ledger = foldMemoryLedger(branch);
+    this.cachedBranchKey = key;
+    this.cachedState = { index, ledger };
+    return this.cachedState;
   }
 }
 
@@ -65,11 +95,7 @@ export default function pigMemoryExtension(pi: any): void {
     if (!branch || branch.length === 0) return;
 
     const config = runtime.getConfig(ctx.cwd);
-    const index = buildSessionIndex(branch, {
-      trackCommands: config.trackCommands,
-      skipCustomTypes: config.skipCustomTypes,
-    });
-    const ledger = foldMemoryLedger(branch);
+    const { index, ledger } = runtime.getBranchSnapshot(branch, config);
 
     const uncoveredObs = uncoveredEntriesAfter(index, ledger.lastObservedIndex);
     const uncoveredRef = uncoveredEntriesAfter(index, ledger.lastReflectedIndex);
@@ -155,10 +181,7 @@ export default function pigMemoryExtension(pi: any): void {
     const branch = ctx?.sessionManager?.getBranch?.() as SessionEntryLike[] | undefined;
     if (!branch || branch.length === 0) return;
 
-    const index = buildSessionIndex(branch, {
-      trackCommands: config.trackCommands,
-      skipCustomTypes: config.skipCustomTypes,
-    });
+    const { index } = runtime.getBranchSnapshot(branch, config);
     const progress = tokensSinceLastCompaction(branch, index);
     const contextWindow = typeof ctx?.model?.contextWindow === "number" ? ctx.model.contextWindow : undefined;
     const threshold = resolveCompactThreshold(config, contextWindow);
@@ -209,11 +232,7 @@ export default function pigMemoryExtension(pi: any): void {
       const firstKeptEntryId = event?.preparation?.firstKeptEntryId;
       const tokensBefore = event?.preparation?.tokensBefore ?? 0;
 
-      const index = buildSessionIndex(branchEntries, {
-        trackCommands: config.trackCommands,
-        skipCustomTypes: config.skipCustomTypes,
-      });
-      const ledger = foldMemoryLedger(branchEntries);
+      const { index, ledger } = runtime.getBranchSnapshot(branchEntries, config);
       const summary = renderHybridCompactionSummary(index, ledger, {
         firstKeptEntryId,
         maxActiveObservations: config.maxActiveObservations,
@@ -282,11 +301,7 @@ export default function pigMemoryExtension(pi: any): void {
         const [cmd, ...rest] = sub.split(/\s+/);
         const config = runtime.getConfig(ctx?.cwd);
         const branch = (ctx?.sessionManager?.getBranch?.() ?? []) as SessionEntryLike[];
-        const index = buildSessionIndex(branch, {
-          trackCommands: config.trackCommands,
-          skipCustomTypes: config.skipCustomTypes,
-        });
-        const ledger = foldMemoryLedger(branch);
+        const { index, ledger } = runtime.getBranchSnapshot(branch, config);
 
         if (cmd === "reload") {
           runtime.reloadConfig(ctx?.cwd);
@@ -318,9 +333,13 @@ export default function pigMemoryExtension(pi: any): void {
           config,
           typeof ctx?.model?.contextWindow === "number" ? ctx.model.contextWindow : undefined,
         );
+        const modelLabel = config.model
+          ? `override (${config.model.provider}/${config.model.id})`
+          : `session (${ctx?.model?.provider ?? "?"}/${ctx?.model?.id ?? "?"})`;
         const msg = [
           `pig-memory status:`,
-          `• Entries: ${index.entries.length} (~${index.totalEstTokens.toLocaleString()} est tokens)`,
+          `• Worker model: ${modelLabel}`,
+          `• Entries: ${index.entries.length} (~${index.totalEstTokens.toLocaleString()} est tokens, cache hits: ${runtime.cacheHits})`,
           `• Compaction budget: ~${progress.toLocaleString()} / ${threshold.toLocaleString()} tokens`,
           `• Live soft-prune saved: ${runtime.lastPruneStats.prunedCount} outputs (~${Math.round(runtime.lastPruneStats.savedChars / 4).toLocaleString()} tokens)`,
           `• Memories: ${ledger.reflections.length} reflections, ${ledger.activeObservations.length} active observations`,

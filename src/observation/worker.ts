@@ -72,7 +72,7 @@ async function resolveStreamFn(
 export async function resolveWorkerModel(
   config: PigMemoryConfig,
   ctx: WorkerRuntimeCtx,
-): Promise<{ model: any; apiKey?: string; headers?: Record<string, string>; streamFn: WorkerStreamFn } | null> {
+): Promise<{ model: any; apiKey?: string; headers?: Record<string, string>; streamFn: WorkerStreamFn; thinking?: string } | null> {
   let model = ctx.model;
   if (config.model && ctx.modelRegistry?.find) {
     const found = ctx.modelRegistry.find(config.model.provider, config.model.id);
@@ -96,11 +96,11 @@ export async function resolveWorkerModel(
     }
   }
 
-  return { model, apiKey, headers, streamFn };
+  return { model, apiKey, headers, streamFn, thinking: config.model?.thinking };
 }
 
 async function runSingleShotJson(
-  resolved: { model: any; apiKey?: string; headers?: Record<string, string>; streamFn: WorkerStreamFn },
+  resolved: { model: any; apiKey?: string; headers?: Record<string, string>; streamFn: WorkerStreamFn; thinking?: string },
   systemPrompt: string,
   userPrompt: string,
 ): Promise<Record<string, unknown> | null> {
@@ -110,6 +110,7 @@ async function runSingleShotJson(
   };
   const options: Record<string, unknown> = {
     maxTokens: 2048,
+    reasoning: resolved.thinking ?? "low",
   };
   if (resolved.apiKey) options.apiKey = resolved.apiKey;
   if (resolved.headers) options.headers = resolved.headers;
